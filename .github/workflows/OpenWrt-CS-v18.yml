@@ -211,7 +211,8 @@ env:
     Y|OPENWRT_REPO: 'https://github.com/openwrt/openwrt.git' # OpenWrt 官方主线源码仓库 (mtk-feeds 模式)
     Y|MTK_FEEDS_REPO: 'https://github.com/mediatek/mtk-openwrt-feeds.git' # 联发科官方增强补丁仓 (mtk-feeds 模式)
     Y|MTK_FEEDS_BRANCH: 'main'           # mtk-openwrt-feeds 目标分支
-    Y|MTK_PATCH_STRICT: 'N'              # 补丁干跑校验策略 (N=漂移/已合入自动跳过并记录审计，Y=失败即中止)
+    Y|MTK_PATCH_MODE: 'core-gated'       # 【方案C 补丁门禁】core-gated=核心网络系列(eth/ppe/wed等)全漂移时整批回退纯净官方内核(推荐) / off=纯官方内核 / best-effort=尽力合入+编译期熔断
+    Y|MTK_PATCH_STRICT: 'N'              # 补丁干跑校验策略 (N=漂移/已合入自动跳过并记录审计，Y=失败即中止且关闭编译期熔断)
     Y|MTK_PATCH_EXCLUDE: ''              # 额外跳过补丁关键字（逗号分隔，空=仅用内置黑名单）
     Y|MTK_ENABLE_WED: 'auto'             # WED 无线硬件卸载开关 (auto=仅 >=384MiB 内存机型自动开启防 256MB OOM / Y=强制开 / N=强制关)
     Y|ARGON_REPO: 'https://github.com/jerrykuku/luci-theme-argon.git' # Argon 主题兜底仓库（适配 OpenWrt 24.10/25.12 APK）
@@ -758,6 +759,13 @@ jobs:
           OPENWRT_REPO_VAL="${OPENWRT_REPO:-https://github.com/openwrt/openwrt.git}"
           MTK_FEEDS_REPO_VAL="${MTK_FEEDS_REPO:-https://github.com/mediatek/mtk-openwrt-feeds.git}"
           MTK_FEEDS_BRANCH_VAL="${MTK_FEEDS_BRANCH:-main}"
+          MTK_PATCH_MODE_VAL=$(printf '%s' "${MTK_PATCH_MODE:-core-gated}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+          case "$MTK_PATCH_MODE_VAL" in
+            core-gated|core_gated|core|gated|"") MTK_PATCH_MODE_VAL="core-gated" ;;
+            off|none|disabled|0|false|pure) MTK_PATCH_MODE_VAL="off" ;;
+            best-effort|best_effort|legacy) MTK_PATCH_MODE_VAL="best-effort" ;;
+            *) echo "::warning::MTK_PATCH_MODE='${MTK_PATCH_MODE_VAL}' 無效，回退為 core-gated"; MTK_PATCH_MODE_VAL="core-gated" ;;
+          esac
           MTK_PATCH_STRICT_VAL=$(norm_yn "${MTK_PATCH_STRICT:-N}")
           MTK_PATCH_EXCLUDE_VAL="${MTK_PATCH_EXCLUDE:-}"
           MTK_ENABLE_WED_VAL=$(printf '%s' "${MTK_ENABLE_WED:-auto}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
@@ -2166,7 +2174,7 @@ jobs:
           BUILD_CONFIG_JSON=$(jq -cn \
             --arg mtk_sdk_mode "$MTK_SDK_MODE_VAL" --arg openwrt_repo "$OPENWRT_REPO_VAL" --arg owrt_base_ver "$OWRT_BASE_VER" \
             --arg mtk_feeds_repo "$MTK_FEEDS_REPO_VAL" --arg mtk_feeds_branch "$MTK_FEEDS_BRANCH_VAL" --arg mtk_feeds_commit "$MTK_FEEDS_COMMIT" \
-            --arg mtk_patch_strict "$MTK_PATCH_STRICT_VAL" --arg mtk_patch_exclude "$MTK_PATCH_EXCLUDE_VAL" --arg mtk_enable_wed "$MTK_ENABLE_WED_VAL" \
+            --arg mtk_patch_mode "$MTK_PATCH_MODE_VAL" --arg mtk_patch_strict "$MTK_PATCH_STRICT_VAL" --arg mtk_patch_exclude "$MTK_PATCH_EXCLUDE_VAL" --arg mtk_enable_wed "$MTK_ENABLE_WED_VAL" \
             --arg argon_repo "$ARGON_REPO_VAL" --arg turboacc_repo "$TURBOACC_REPO_VAL" \
             --arg closed_repo "$CLOSED_REPO" --arg ref_w6 "$REF_W6" --arg commit_w6 "$COMMIT_W6" \
             --arg ref_w7 "$REF_W7" --arg commit_w7 "$COMMIT_W7" --arg resolved_ver "$RESOLVED_VER" \
@@ -2193,7 +2201,7 @@ jobs:
             '{
               mtk_sdk_mode: $mtk_sdk_mode, openwrt_repo: $openwrt_repo, owrt_base_ver: $owrt_base_ver,
               mtk_feeds_repo: $mtk_feeds_repo, mtk_feeds_branch: $mtk_feeds_branch, mtk_feeds_commit: $mtk_feeds_commit,
-              mtk_patch_strict: $mtk_patch_strict, mtk_patch_exclude: $mtk_patch_exclude, mtk_enable_wed: $mtk_enable_wed,
+              mtk_patch_mode: $mtk_patch_mode, mtk_patch_strict: $mtk_patch_strict, mtk_patch_exclude: $mtk_patch_exclude, mtk_enable_wed: $mtk_enable_wed,
               argon_repo: $argon_repo, turboacc_repo: $turboacc_repo,
               closed_repo: $closed_repo, ref_w6: $ref_w6, commit_w6: $commit_w6,
               ref_w7: $ref_w7, commit_w7: $commit_w7, resolved_ver: $resolved_ver,
@@ -2242,7 +2250,7 @@ jobs:
           echo "每日巡檢 : 開關=${UPSTREAM_CHK} | 時間=${UPSTREAM_CHK_TIME} (${TZ_NAME}) | 下次=${NEXT_UP_LOG}"
           echo "定時編譯 : 規則=${SCHED_RULE_LOG} | 時間=${SCHED_BUILD_TIME} (${TZ_NAME}) | 同日去重=${SKIP_IF_BUILT_TODAY} | 下次檢查=${NEXT_SC_CHK_LOG} | 下次強制編譯=${NEXT_SC_BLD_LOG}"
           echo "容錯重試 : 最大重試=${CHECK_MAX_RETRIES_VAL} 次 | 基礎退避=${CHECK_RETRY_BASE_VAL}s | 排程抖動=${JITTER_APPLIED}s/${JITTER_MAX_VAL}s"
-          echo "雙模策略 : MTK_SDK_MODE=${MTK_SDK_MODE_VAL} | WED=${MTK_ENABLE_WED_VAL} | 補丁嚴格=${MTK_PATCH_STRICT_VAL} | 連線=${CLOSED_OK}"
+          echo "雙模策略 : MTK_SDK_MODE=${MTK_SDK_MODE_VAL} | 補丁模式=${MTK_PATCH_MODE_VAL} | WED=${MTK_ENABLE_WED_VAL} | 補丁嚴格=${MTK_PATCH_STRICT_VAL} | 連線=${CLOSED_OK}"
           echo "上游倉庫 : $([ "$MTK_SDK_MODE_VAL" = "mtk-feeds" ] && echo "${OPENWRT_REPO_VAL} + ${MTK_FEEDS_REPO_VAL}@${MTK_FEEDS_SHORT}" || echo "${CLOSED_REPO}")"
           echo "Wi-Fi 6  : ${REF_W6} @ ${SHORT_W6} (啟用=${HAS_W6_TRACK}) | Wi-Fi 7: ${REF_W7} @ ${SHORT_W7} (啟用=${HAS_W7_TRACK})"
           echo "規格格式 : ${VARIANTS} | ${IMG_FMT} | ITB 引導檔(preloader/fip/gpt)=${ITB_BL_EN}"
@@ -2413,7 +2421,7 @@ jobs:
           mapping = {
               "MTK_SDK_MODE": "mtk_sdk_mode", "OPENWRT_REPO": "openwrt_repo", "OWRT_BASE_VER": "owrt_base_ver",
               "MTK_FEEDS_REPO": "mtk_feeds_repo", "MTK_FEEDS_BRANCH": "mtk_feeds_branch", "MTK_FEEDS_COMMIT": "mtk_feeds_commit",
-              "MTK_PATCH_STRICT": "mtk_patch_strict", "MTK_PATCH_EXCLUDE": "mtk_patch_exclude", "MTK_ENABLE_WED": "mtk_enable_wed",
+              "MTK_PATCH_MODE": "mtk_patch_mode", "MTK_PATCH_STRICT": "mtk_patch_strict", "MTK_PATCH_EXCLUDE": "mtk_patch_exclude", "MTK_ENABLE_WED": "mtk_enable_wed",
               "ARGON_REPO": "argon_repo", "TURBOACC_REPO": "turboacc_repo",
               "CLOSED_REPO": "closed_repo",
               "RESOLVED_VER": "resolved_ver",
@@ -2819,9 +2827,9 @@ jobs:
             PID_DEVMOD=$!
           fi
 
-          # Worker 6 (mtk-feeds): 併發淺克隆 mediatek/mtk-openwrt-feeds（僅用於提取無衝突 MTK 增強補丁，失敗自動降級）
+          # Worker 6 (mtk-feeds): 併發淺克隆 mediatek/mtk-openwrt-feeds（僅用於提取無衝突 MTK 增強補丁，MTK_PATCH_MODE=off 時跳過）
           PID_MTKFEEDS=""
-          if [ "${MTK_SDK_MODE:-mtk-feeds}" = "mtk-feeds" ]; then
+          if [ "${MTK_SDK_MODE:-mtk-feeds}" = "mtk-feeds" ] && [ "${MTK_PATCH_MODE:-core-gated}" != "off" ]; then
             (
               rm -rf /tmp/mtk-openwrt-feeds
               if timeout 180 git "${GIT_NET_OPTS[@]}" clone --depth 1 --single-branch -b "${MTK_FEEDS_BRANCH}" "${MTK_FEEDS_REPO}" /tmp/mtk-openwrt-feeds </dev/null; then
@@ -3381,14 +3389,35 @@ jobs:
           USE_TESTING_KERNEL=$(printf '%s' "$KERN_INFO" | jq -r '.use_testing')
           echo "[OK] 內核鎖定: Linux ${KERNEL_FULL} (模式=${MTK_SDK_MODE}, 主版本=${KERNEL_MAJOR}, TESTING=${USE_TESTING_KERNEL}, 分支=${SOURCE_REF})"
 
-          # B2. [方案C] mtk-feeds 模式：去污染篩選 MTK 官方 kernel 增強補丁並暫存至 /tmp/mtk_staged_patches（於 Step 3 dl/ 下載後逐條 --dry-run 校驗！）
+          # B2. [方案C] mtk-feeds 模式：去污染篩選 MTK 官方 kernel 增強補丁、強制 999-mtkf- 命名空間隔離並暫存（於 Step 3 進行真實樹干跑、核心價值門禁與編譯期熔斷！）
           rm -rf /tmp/mtk_staged_patches
-          mkdir -p /tmp/mtk_staged_patches
-          if [ "${MTK_SDK_MODE:-mtk-feeds}" = "mtk-feeds" ] && [ -d /tmp/mtk-openwrt-feeds ]; then
-            python3 - "$KERNEL_MAJOR" "${OWRT_BASE_VER:-}" "${MTK_PATCH_EXCLUDE:-}" << 'PYEOF'
+          mkdir -p /tmp/mtk_staged_patches /tmp/build_logs
+          if [ "${MTK_SDK_MODE:-mtk-feeds}" = "mtk-feeds" ] && [ "${MTK_PATCH_MODE:-core-gated}" = "off" ]; then
+            cat > /tmp/mtk_staged_patches/meta.json << 'MTKOFFEOF'
+          {
+            "branch_dir": "off",
+            "patch_mode": "off",
+            "search_roots": [],
+            "companion_files": [],
+            "staged": [],
+            "rejected_count": 0,
+            "applied": [],
+            "skipped": [],
+            "kconfig_synced": [],
+            "rolled_back_series": [],
+            "core_gate_fallback": false,
+            "circuit_breaker_triggered": false,
+            "original_official_kmod_dir": ""
+          }
+          MTKOFFEOF
+            cp -f /tmp/mtk_staged_patches/meta.json /tmp/build_logs/mtk-patches-meta.json 2>/dev/null || true
+            echo "[INFO][MTK-FEEDS] MTK_PATCH_MODE=off：跳過外部內核補丁，全程採用純淨官方 OpenWrt 內核（完整保留官方 mt76 / fw4 硬體卸載 / WED / 官方 kmods 相容）。"
+            rm -rf /tmp/mtk-openwrt-feeds
+          elif [ "${MTK_SDK_MODE:-mtk-feeds}" = "mtk-feeds" ] && [ -d /tmp/mtk-openwrt-feeds ]; then
+            python3 - "$KERNEL_MAJOR" "${OWRT_BASE_VER:-}" "${MTK_PATCH_EXCLUDE:-}" "${MTK_PATCH_MODE:-core-gated}" << 'PYEOF'
           import json, os, re, shutil, sys
 
-          kver, base_ver, extra_excl = sys.argv[1:4]
+          kver, base_ver, extra_excl, patch_mode = sys.argv[1:5]
           feeds_root = "/tmp/mtk-openwrt-feeds"
           stage_dir = f"/tmp/mtk_staged_patches/patches-{kver}"
           os.makedirs(stage_dir, exist_ok=True)
@@ -3405,12 +3434,13 @@ jobs:
           elif ver_dirs:
               chosen_dir = ver_dirs[0]
 
-          allow_kw = ("wed", "ppe", "hnat", "mtk_eth", "mtk_soc", "mt798", "mt799", "airoha", "phylink", "warp")
+          # 收緊核心網路/硬體卸載白名單（移除過寬的 mt798/mt799/airoha，杜絕誤抓獨立 PHY/LED/EMIMPU 碎片撕裂上游標頭檔 API）
+          allow_kw = ("wed", "ppe", "hnat", "mtk_eth", "mtk_soc", "warp", "phylink", "-eth-", "-ppe-", "-wed-")
           deny_kw = (
               "rfb", "banana", "bpi-", "bpi_", "dual-boot", "dualboot", "overlayfs_encryption",
               "quick_track", "filogic-extra", "cryptsetup", "secure-boot", "dm-verity", "fit_sign",
               "optee", "atf", "uboot", "ubootenv", "tproxy", "nf_flow_table", "/image/", "/dts/",
-              "board.d", "02_network",
+              "board.d", "02_network", "2p5ge", "ephy", "emimpu", "phy-mediatek",
           )
           extra_list = [x.strip().lower() for x in extra_excl.split(",") if x.strip()]
 
@@ -3459,7 +3489,8 @@ jobs:
                   if "--- " not in txt or "+++ " not in txt:
                       rejected.append((fn, "not-unified-diff"))
                       continue
-                  out_name = fn if fn.startswith("999-") else f"999-mtkf-{fn}"
+                  # 強制統一 999-mtkf- 前綴，與 OpenWrt 官方 999-* 補丁 100% 物理隔離，確保回滾與熔斷零誤傷
+                  out_name = fn if fn.startswith("999-mtkf-") else f"999-mtkf-{fn}"
                   shutil.copy2(fp, os.path.join(stage_dir, out_name))
                   seen_bn.add(low_fn)
                   staged.append(out_name)
@@ -3480,6 +3511,7 @@ jobs:
 
           meta = {
               "branch_dir": chosen_dir,
+              "patch_mode": patch_mode,
               "search_roots": search_roots,
               "companion_files": sorted(set(companion_files)),
               "staged": staged,
@@ -3488,9 +3520,13 @@ jobs:
               "skipped": [],
               "kconfig_synced": [],
               "rolled_back_series": [],
+              "core_gate_fallback": False,
+              "circuit_breaker_triggered": False,
+              "original_official_kmod_dir": "",
           }
           open("/tmp/mtk_staged_patches/meta.json", "w", encoding="utf-8").write(json.dumps(meta, ensure_ascii=False, indent=2))
-          print(f"[OK][MTK-FEEDS] 分支目錄={chosen_dir or 'none'} | 掃描目錄={len(search_roots)} | 暫存待干跑校驗補丁={len(staged)} | 黑名單/非核心過濾={len(rejected)}")
+          shutil.copy2("/tmp/mtk_staged_patches/meta.json", "/tmp/build_logs/mtk-patches-meta.json")
+          print(f"[OK][MTK-FEEDS] 模式={patch_mode} | 分支目錄={chosen_dir or 'none'} | 掃描目錄={len(search_roots)} | 暫存待干跑校驗補丁={len(staged)} | 黑名單/非核心過濾={len(rejected)}")
           PYEOF
             rm -rf /tmp/mtk-openwrt-feeds
           fi
@@ -5061,17 +5097,18 @@ jobs:
                       lines.append(f"CONFIG_{sym}=y")
                   print(f"[OK][無線特性強制鎖定] APCLI={sorted(found_apcli)} | 11k/v/r+PMF={sorted(found_roam)}")
 
-              # 若非純 mt_wifi 棧（如 Wi-Fi 7 或含 wpad-basic），強制切換 wpad-openssl 以完整支援 802.11k/v/r 與 802.11w (PMF)
+              # 若為 mtk-feeds 官方 mac80211/mt76 堆疊，或 custom-repo 含 wpad/mac80211，強制切換 wpad-openssl 以完整支援 802.11k/v/r 與 802.11w (PMF)
               if force_roam_pmf and pkg_exists_in_tree("hostapd"):
                   cfg_now = open(".config", "r", encoding="utf-8").read()
-                  uses_wpad = bool(re.search(r'^CONFIG_PACKAGE_(?:wpad|hostapd|kmod-mt76|kmod-mac80211)', cfg_now, flags=re.M))
+                  sdk_mode_now = os.environ.get("MTK_SDK_MODE", "mtk-feeds")
+                  uses_wpad = (sdk_mode_now == "mtk-feeds") or bool(re.search(r'^CONFIG_PACKAGE_(?:wpad|hostapd|kmod-mt76|kmod-mac80211)', cfg_now, flags=re.M))
                   if uses_wpad:
-                      for old_w in ("wpad-basic", "wpad-basic-mbedtls", "wpad-basic-wolfssl", "wpad-basic-openssl", "wpad-mini"):
+                      for old_w in ("wpad-basic", "wpad-basic-mbedtls", "wpad-basic-wolfssl", "wpad-basic-openssl", "wpad-mini", "wpad-mbedtls", "wpad-wolfssl"):
                           cfg_now = re.sub(rf'^CONFIG_PACKAGE_{re.escape(old_w)}=[ym]\n?', '', cfg_now, flags=re.M)
                           lines.append(f"# CONFIG_PACKAGE_{old_w} is not set")
                       open(".config", "w", encoding="utf-8").write(cfg_now)
                       lines.append("CONFIG_PACKAGE_wpad-openssl=y")
-                      print("[OK][無線特性強制鎖定] 偵測到 wpad/mac80211 堆疊，已強制啟用 CONFIG_PACKAGE_wpad-openssl=y (完整 802.11k/v/r + PMF)")
+                      print(f"[OK][無線特性強制鎖定] 偵測到 wpad/mac80211 堆疊 (模式={sdk_mode_now})，已強制啟用 CONFIG_PACKAGE_wpad-openssl=y (完整 802.11k/v/r + PMF)")
 
           # 全版本強制內建 coreutils-stty（覆蓋 Std / Pro 及 std_plugins=N 場景；若基線已有則自動去重保留不衝突）
           import re as _re_stty
@@ -5190,6 +5227,15 @@ jobs:
               sed -i 's/^CONFIG_PACKAGE_wget-nossl=y$/# CONFIG_PACKAGE_wget-nossl is not set/' .config
               need_redefconfig="true"
             fi
+            if grep -Fxq 'CONFIG_PACKAGE_wpad-openssl=y' .config; then
+              for _old_wpad in wpad-basic wpad-basic-mbedtls wpad-basic-wolfssl wpad-basic-openssl wpad-mini wpad-mbedtls wpad-wolfssl; do
+                if grep -Fxq "CONFIG_PACKAGE_${_old_wpad}=y" .config; then
+                  echo "[OK][${edition}] 偵測到 wpad-openssl 與 ${_old_wpad} 同時選中，自動停用 ${_old_wpad} 以通過 apk 打包校驗。"
+                  sed -i "s/^CONFIG_PACKAGE_${_old_wpad}=y$/# CONFIG_PACKAGE_${_old_wpad} is not set/" .config
+                  need_redefconfig="true"
+                fi
+              done
+            fi
             # 閉源 mt_wifi 模式下禁止任何開源 mt76 子套件殘留（防 DEFAULT_* 回彈觸發缺少 mac80211-backport/backport/autoconf.h 報錯）
             if grep -Fxq 'CONFIG_PACKAGE_kmod-mt_wifi=y' .config && ! grep -qE '^CONFIG_PACKAGE_kmod-mac80211=[ym]$' .config; then
               while IFS= read -r mt76_p; do
@@ -5211,6 +5257,14 @@ jobs:
               if grep -Fxq 'CONFIG_PACKAGE_dnsmasq-full=y' .config && grep -Fxq 'CONFIG_PACKAGE_dnsmasq=y' .config; then
                 echo "::warning::[${edition}] defconfig 仍強制回寫 dnsmasq，執行最終強制移除。"
                 sed -i 's/^CONFIG_PACKAGE_dnsmasq=y$/# CONFIG_PACKAGE_dnsmasq is not set/' .config
+              fi
+              if grep -Fxq 'CONFIG_PACKAGE_wpad-openssl=y' .config; then
+                for _old_wpad in wpad-basic wpad-basic-mbedtls wpad-basic-wolfssl wpad-basic-openssl wpad-mini wpad-mbedtls wpad-wolfssl; do
+                  if grep -Fxq "CONFIG_PACKAGE_${_old_wpad}=y" .config; then
+                    echo "::warning::[${edition}] defconfig 仍強制回寫 ${_old_wpad}，執行最終強制移除。"
+                    sed -i "s/^CONFIG_PACKAGE_${_old_wpad}=y$/# CONFIG_PACKAGE_${_old_wpad} is not set/" .config
+                  fi
+                done
               fi
               if grep -Fxq 'CONFIG_PACKAGE_kmod-mt_wifi=y' .config && ! grep -qE '^CONFIG_PACKAGE_kmod-mac80211=[ym]$' .config; then
                 while IFS= read -r mt76_p; do
@@ -5493,20 +5547,23 @@ jobs:
               [ "$EDITION" = "Pro" ] && append_pro_config
               verify_and_audit_modules "$EDITION"
               safe_download
-              if [ "${MTK_SDK_MODE:-mtk-feeds}" = "mtk-feeds" ] && [ -f /tmp/mtk_staged_patches/meta.json ]; then
+              if [ "${MTK_SDK_MODE:-mtk-feeds}" = "mtk-feeds" ] && [ "${MTK_PATCH_MODE:-core-gated}" != "off" ] && [ -f /tmp/mtk_staged_patches/meta.json ]; then
                 log_phase "mtk-feeds-patch-dryrun"
-                python3 - "$KERNEL_MAJOR" "${MTK_PATCH_STRICT:-N}" << 'PYEOF'
+                python3 - "$KERNEL_MAJOR" "${MTK_PATCH_STRICT:-N}" "${MTK_PATCH_MODE:-core-gated}" << 'PYEOF'
           import collections, json, os, re, shutil, subprocess, sys, tempfile
 
-          kver, strict = sys.argv[1:3]
+          kver, strict, patch_mode = sys.argv[1:4]
           meta_path = "/tmp/mtk_staged_patches/meta.json"
           stage_dir = f"/tmp/mtk_staged_patches/patches-{kver}"
           dst_dir = f"target/linux/mediatek/patches-{kver}"
           meta = json.load(open(meta_path, encoding="utf-8"))
+          meta["patch_mode"] = patch_mode
           staged = meta.get("staged") or []
           companion_set = set(meta.get("companion_files") or [])
           if not staged or not os.path.isdir(dst_dir):
-              print("[INFO][MTK-FEEDS] 無待校驗補丁或目標 patches 目錄不存在，跳過。")
+              print("[INFO][MTK-FEEDS] 無待校驗補丁或目標 patches 目錄不存在，採用純淨官方 OpenWrt 內核。")
+              open(meta_path, "w", encoding="utf-8").write(json.dumps(meta, ensure_ascii=False, indent=2))
+              shutil.copy2(meta_path, "/tmp/build_logs/mtk-patches-meta.json")
               sys.exit(0)
 
           dl_cands = sorted(fn for fn in os.listdir("dl") if re.match(rf'^linux-{re.escape(kver)}\.[0-9]+\.tar\.(xz|gz|bz2|zst)$', fn))
@@ -5514,13 +5571,14 @@ jobs:
               print("::warning::[MTK-FEEDS] dl/ 未找到對應 Linux 內核壓縮包，為防補丁漂移導致編譯中斷已安全略過暫存補丁。")
               meta["skipped"] = [[p, "kernel-tarball-missing"] for p in staged]
               open(meta_path, "w", encoding="utf-8").write(json.dumps(meta, ensure_ascii=False, indent=2))
+              shutil.copy2(meta_path, "/tmp/build_logs/mtk-patches-meta.json")
               sys.exit(0)
 
           tar_path = os.path.join("dl", dl_cands[-1])
           tmp_root = tempfile.mkdtemp(prefix="mtk_real_dryrun_")
           try:
               # 1. 構建真實 OpenWrt 已打補丁內核樹（解包上游內核 + 疊加 OpenWrt files + 按順序合入 generic/mediatek 官方補丁）
-              print(f"[MTK-FEEDS] 正在建立真實 OpenWrt 內核干跑基線 ({dl_cands[-1]})...", flush=True)
+              print(f"[MTK-FEEDS] 正在建立真實 OpenWrt 內核干跑基線 ({dl_cands[-1]} | 模式={patch_mode})...", flush=True)
               subprocess.run(["tar", "-xf", tar_path, "-C", tmp_root], check=True)
               entries = [e for e in os.listdir(tmp_root) if os.path.isdir(os.path.join(tmp_root, e))]
               if not entries:
@@ -5560,17 +5618,20 @@ jobs:
                           base_fail += 1
               print(f"[MTK-FEEDS] 真實內核基線就緒: 已重放 OpenWrt 官方補丁 {base_ok} 個 (略過異常={base_fail})", flush=True)
 
-              # 2. 按補丁家族分組（同系列如 999-eth-* / 999-ppe-* / 999-wed-* 實行全有或全無原子門禁，杜絕半殘補丁內核）
+              # 2. 按補丁家族分組（同系列如 eth / ppe / wed 實行全有或全無原子門禁，並支援核心價值門禁）
               COUPLED_SERIES = {
                   "eth", "ppe", "wed", "dts", "backport", "warp", "hnat",
                   "mtk_eth", "mtk_soc", "ephy", "lvts", "clk", "sfp", "pwm", "mt798", "mt799", "airoha",
               }
+              CORE_SERIES = {"eth", "ppe", "wed", "hnat", "warp", "mtk_eth", "mtk_soc", "mtk"}
 
               def series_of(pfn: str) -> str:
-                  m = re.match(r'^(?:999-mtkf-|999-)?([a-zA-Z0-9_]+?)(?:-[0-9]+|-)', pfn)
+                  stem = re.sub(r'^999-mtkf-', '', pfn)
+                  stem = re.sub(r'^(?:[0-9]+-)+', '', stem)
+                  m = re.match(r'^([a-zA-Z0-9_]+?)(?:-[0-9]+|-|\.)', stem)
                   if m:
                       return m.group(1).lower()
-                  return pfn.lower()
+                  return stem.lower()
 
               def parse_touched_files(txt: str):
                   rels = set()
@@ -5628,8 +5689,9 @@ jobs:
               for pfn in staged:
                   series_map.setdefault(series_of(pfn), []).append(pfn)
 
-              applied, skipped, rolled_back_series = [], [], []
-              new_kconfig_syms = set()
+              pending_apply, skipped, rolled_back_series = [], [], []
+              applied_series = set()
+              all_p_texts = {}
 
               for sname, spfns in series_map.items():
                   is_coupled = (sname in COUPLED_SERIES) or (len(spfns) > 1)
@@ -5639,6 +5701,7 @@ jobs:
                   for pfn in spfns:
                       ptxt = open(os.path.join(stage_dir, pfn), "r", encoding="utf-8", errors="ignore").read()
                       p_texts[pfn] = ptxt
+                      all_p_texts[pfn] = ptxt
                       s_touched.update(parse_touched_files(ptxt))
                   snapshot = {}
                   for rp in s_touched:
@@ -5662,6 +5725,9 @@ jobs:
                               s_hard_fail = True
                               s_skipped.append([pfn, f"missing-companion-file:{','.join(missing_comp[:3])}"])
                               print(f"::warning::[MTK-FEEDS] 補丁 {pfn} 依賴缺失伴隨檔 {missing_comp[:3]}，標記系列不完整")
+                              if strict == "Y":
+                                  print(f"::error::[MTK-FEEDS] MTK_PATCH_STRICT=Y：補丁 {pfn} 缺失伴隨檔，中止編譯！", file=sys.stderr)
+                                  sys.exit(1)
                               if is_coupled:
                                   break
                           else:
@@ -5695,14 +5761,34 @@ jobs:
                           skipped.append([pfn, reason_tag])
                       print(f"::warning::[MTK-FEEDS] 補丁系列 '{sname}' ({len(spfns)} 條) 存在上下文漂移或缺失伴隨檔，已執行整組原子回滾確保內核完整可靠！")
                   else:
-                      for pfn in s_applied:
-                          shutil.copy2(os.path.join(stage_dir, pfn), os.path.join(dst_dir, pfn))
-                          applied.append(pfn)
-                          new_kconfig_syms.update(extract_added_kconfig_syms(p_texts[pfn]))
+                      if s_applied:
+                          applied_series.add(sname)
+                          for pfn in s_applied:
+                              pending_apply.append((sname, pfn))
                       skipped.extend(s_skipped)
 
-              # 3. 確定性 Kconfig 符號同步（100% 根治 syncconfig 遇到 (NEW) 符號 EOF 報錯）
+              # 2.5 核心價值原子門禁（core-gated）：若核心網路系列（eth/ppe/wed 等）全部回滾未合入，整批放棄殘餘外圍碎片，無縫回退純淨官方內核
+              applied = []
+              new_kconfig_syms = set()
+              core_gate_fallback = False
+              applied_core_series = sorted(s for s in applied_series if s in CORE_SERIES)
+              if patch_mode == "core-gated" and pending_apply and not applied_core_series:
+                  core_gate_fallback = True
+                  for sname, pfn in pending_apply:
+                      skipped.append([pfn, f"core-gate-fallback(no-core-series-applied:{sname})"])
+                  print(
+                      f"::warning::[MTK-FEEDS][核心門禁] 核心網路增強系列 ({sorted(CORE_SERIES)}) 本輪全部漂移或未合入，"
+                      f"已放棄殘餘 {len(pending_apply)} 條外圍零散補丁，自動回退為純淨官方 OpenWrt {kver} 內核（杜絕 API 撕裂並完整保留官方 kmods ABI 相容）！"
+                  )
+              else:
+                  for _, pfn in pending_apply:
+                      shutil.copy2(os.path.join(stage_dir, pfn), os.path.join(dst_dir, pfn))
+                      applied.append(pfn)
+                      new_kconfig_syms.update(extract_added_kconfig_syms(all_p_texts[pfn]))
+
+              # 3. 確定性 Kconfig 符號同步（以起止錨點包裹，確保編譯期熔斷可 100% 無痕還原）
               kconfig_synced = []
+              kconfig_target_cfg = ""
               if new_kconfig_syms:
                   existing_syms = set()
                   cfg_files = [
@@ -5720,29 +5806,42 @@ jobs:
                       target_cfg = f"target/linux/mediatek/config-{kver}"
                   if missing_syms and os.path.isfile(target_cfg):
                       with open(target_cfg, "a", encoding="utf-8") as cfh:
-                          cfh.write("\n# Auto-synced by mtk-feeds deterministic Kconfig guard\n")
+                          cfh.write("\n# >>> MTK-FEEDS-KCONFIG-BEGIN\n")
                           for sym in missing_syms:
                               cfh.write(f"# CONFIG_{sym} is not set\n")
+                          cfh.write("# <<< MTK-FEEDS-KCONFIG-END\n")
                       kconfig_synced = missing_syms
+                      kconfig_target_cfg = target_cfg
                       print(f"[OK][MTK-FEEDS][Kconfig] 已同步 {len(missing_syms)} 個新增 Kconfig 符號預設值至 {target_cfg}: {missing_syms}")
 
-              # 4. ABI / vermagic 安全隔離：若實際合入內核補丁，停用強制對齊官方 kmods 源防刷機後 ABI 崩潰
+              # 4. ABI / vermagic 安全隔離：若實際合入內核補丁，備份原 OFFICIAL_KMOD_DIR 並停用官方 kmods 源注入防 ABI 錯位
               preset_sh = "files/etc/uci-defaults/99-z-custom-preset"
-              if applied and os.path.isfile(preset_sh):
+              orig_kmod_dir = ""
+              if os.path.isfile(preset_sh):
                   ptxt = open(preset_sh, encoding="utf-8").read()
-                  new_ptxt = re.sub(r"^OFFICIAL_KMOD_DIR='[^']*'$", "OFFICIAL_KMOD_DIR=''", ptxt, flags=re.M)
-                  if new_ptxt != ptxt:
-                      open(preset_sh, "w", encoding="utf-8").write(new_ptxt)
-                      print(f"[OK][MTK-FEEDS][ABI 隔離] 本輪已合入 {len(applied)} 條增強補丁，已自動關閉官方 kmods 源注入以防 ABI 錯位。")
-              elif not applied:
-                  print("[OK][MTK-FEEDS] 上游內核版本已漂移或已合併，已安全無縫降級為純淨官方 OpenWrt 6.12 內核（完整保留官方 mt76 / fw4 硬體卸載 / WED / 官方 kmods 相容）。")
+                  m_km = re.search(r"^OFFICIAL_KMOD_DIR='([^']*)'$", ptxt, flags=re.M)
+                  if m_km:
+                      orig_kmod_dir = m_km.group(1)
+                  if applied and orig_kmod_dir:
+                      new_ptxt = re.sub(r"^OFFICIAL_KMOD_DIR='[^']*'$", "OFFICIAL_KMOD_DIR=''", ptxt, flags=re.M)
+                      if new_ptxt != ptxt:
+                          open(preset_sh, "w", encoding="utf-8").write(new_ptxt)
+                          print(f"[OK][MTK-FEEDS][ABI 隔離] 本輪已合入 {len(applied)} 條增強補丁（核心系列={applied_core_series}），已自動關閉官方 kmods 源注入以防 ABI 錯位。")
+              if not applied:
+                  print(f"[OK][MTK-FEEDS] 已安全無縫降級為純淨官方 OpenWrt {kver} 內核（完整保留官方 mt76 / fw4 硬體卸載 / WED / 官方 kmods 相容）。")
 
               meta["applied"] = applied
+              meta["applied_core_series"] = applied_core_series
               meta["skipped"] = skipped
               meta["kconfig_synced"] = kconfig_synced
+              meta["kconfig_target_cfg"] = kconfig_target_cfg
               meta["rolled_back_series"] = rolled_back_series
+              meta["core_gate_fallback"] = core_gate_fallback
+              meta["circuit_breaker_triggered"] = False
+              meta["original_official_kmod_dir"] = orig_kmod_dir
               open(meta_path, "w", encoding="utf-8").write(json.dumps(meta, ensure_ascii=False, indent=2))
-              print(f"[OK][MTK-FEEDS] 真實樹干跑與原子門禁完成: 合入 {len(applied)}/{len(staged)}，跳過 {len(skipped)}，原子回滾系列={rolled_back_series}（基準: {dl_cands[-1]}）")
+              shutil.copy2(meta_path, "/tmp/build_logs/mtk-patches-meta.json")
+              print(f"[OK][MTK-FEEDS] 真實樹干跑與原子門禁完成: 模式={patch_mode}，合入 {len(applied)}/{len(staged)}，跳過 {len(skipped)}，核心門禁回退={core_gate_fallback}，原子回滾系列={rolled_back_series}（基準: {dl_cands[-1]}）")
           finally:
               shutil.rmtree(tmp_root, ignore_errors=True)
           PYEOF
@@ -5808,8 +5907,9 @@ jobs:
               return 1
             }
 
+            log_phase "make-${EDITION}-world"
             unset HEALED_PKGS; declare -A HEALED_PKGS=()
-            MAX_HEAL_ROUNDS=3; HEAL_ROUND=0; BUILD_DONE=0
+            MAX_HEAL_ROUNDS=3; HEAL_ROUND=0; BUILD_DONE=0; MTK_CIRCUIT_BROKEN=0
             while [ "$BUILD_DONE" -eq 0 ]; do
               PASS_LOG="/tmp/build_logs/pass-${EDITION}-r${HEAL_ROUND}.log"
               : > "$PASS_LOG"
@@ -5864,6 +5964,53 @@ jobs:
                   rm -rf logs/target/linux
                   continue
                 fi
+              fi
+
+              # Layer 2.5 內核編譯期熔斷自癒（Circuit Breaker）：若 mtk-feeds 自注入的 999-mtkf-* 補丁引發 target/linux 編譯失敗，自動全量剝離、還原 Kconfig 與官方 kmods ABI 並回退純淨官方內核續編
+              if [ "${MTK_SDK_MODE:-mtk-feeds}" = "mtk-feeds" ] && [ "${MTK_PATCH_STRICT:-N}" != "Y" ] && [ "${MTK_CIRCUIT_BROKEN:-0}" -eq 0 ] \
+                 && grep -qE 'ERROR: target/linux failed to build' "$PASS_LOG" \
+                 && compgen -G "target/linux/mediatek/patches-${KERNEL_MAJOR}/999-mtkf-*.patch" >/dev/null 2>&1; then
+                MTK_CIRCUIT_BROKEN=1
+                echo "::warning::[Layer 2.5 內核熔斷自癒] 偵測到 target/linux 編譯失敗且存在 mtk-feeds 注入補丁 (999-mtkf-*)，啟動編譯期熔斷：全量剝離補丁並無縫回退純淨官方 OpenWrt ${KERNEL_MAJOR} 內核..."
+                [ -s logs/target/linux/compile.txt ] && cp -f logs/target/linux/compile.txt "/tmp/build_logs/failed_pkgs/${EDITION}-mtk_feeds_pre_rollback-compile.txt" 2>/dev/null || true
+                rm -f "target/linux/mediatek/patches-${KERNEL_MAJOR}"/999-mtkf-*.patch
+                python3 - "$KERNEL_MAJOR" << 'PYCB'
+          import json, os, re, shutil, sys
+          kver = sys.argv[1]
+          meta_path = "/tmp/mtk_staged_patches/meta.json"
+          meta = json.load(open(meta_path, encoding="utf-8")) if os.path.isfile(meta_path) else {}
+          for cf in (f"target/linux/mediatek/filogic/config-{kver}", f"target/linux/mediatek/config-{kver}"):
+              if os.path.isfile(cf):
+                  ct = open(cf, encoding="utf-8", errors="ignore").read()
+                  ct2 = re.sub(r"\n?# >>> MTK-FEEDS-KCONFIG-BEGIN.*?# <<< MTK-FEEDS-KCONFIG-END\n?", "\n", ct, flags=re.S)
+                  ct2 = re.sub(r"\n?# Layer-2 syncconfig \(NEW\) auto-heal\n(?:# CONFIG_[A-Za-z0-9_]+ is not set\n)*", "\n", ct2)
+                  if ct2 != ct:
+                      open(cf, "w", encoding="utf-8").write(ct2)
+                      print(f"[OK][Layer 2.5] 已無痕還原 Kconfig: {cf}")
+          orig_km = meta.get("original_official_kmod_dir") or ""
+          preset_sh = "files/etc/uci-defaults/99-z-custom-preset"
+          if orig_km and os.path.isfile(preset_sh):
+              pt = open(preset_sh, encoding="utf-8").read()
+              pt2 = re.sub(r"^OFFICIAL_KMOD_DIR='[^']*'$", f"OFFICIAL_KMOD_DIR='{orig_km}'", pt, flags=re.M)
+              if pt2 != pt:
+                  open(preset_sh, "w", encoding="utf-8").write(pt2)
+                  print(f"[OK][Layer 2.5] 已恢復官方 kmods 源對齊: {orig_km}")
+          prev_applied = meta.get("applied") or []
+          skipped = meta.get("skipped") or []
+          for pfn in prev_applied:
+              skipped.append([pfn, "compile-circuit-breaker-rollback"])
+          meta["applied"] = []
+          meta["kconfig_synced"] = []
+          meta["skipped"] = skipped
+          meta["circuit_breaker_triggered"] = True
+          os.makedirs(os.path.dirname(meta_path), exist_ok=True)
+          open(meta_path, "w", encoding="utf-8").write(json.dumps(meta, ensure_ascii=False, indent=2))
+          shutil.copy2(meta_path, "/tmp/build_logs/mtk-patches-meta.json")
+          PYCB
+                make target/linux/clean >/dev/null 2>&1 || true
+                rm -rf logs/target/linux
+                echo "- 🛡️ **內核編譯期熔斷自癒 (\`${EDITION}\`)**: \`mtk-feeds\` 注入補丁於 \`target/linux\` 觸發編譯衝突，已自動剝離全部 \`999-mtkf-*\` 補丁、還原 Kconfig 與官方 \`kmods\` ABI，並以純淨官方 OpenWrt ${KERNEL_MAJOR} 內核續編" >> "$GITHUB_STEP_SUMMARY"
+                continue
               fi
 
               echo "::warning::[${EDITION}] 遇非單包或映像階段中斷 (exit ${MAKE_RC})，降併發以 -j${RETRY_JOBS} BUILD_LOG=1 重試..."
@@ -6038,7 +6185,7 @@ jobs:
           [ "${#SKIPPED_ARR[@]}" -gt 0 ] && SKIPPED_DEVS_JSON=$(printf '%s\n' "${SKIPPED_ARR[@]}" | jq -R . | jq -s .)
 
           MTK_PATCH_META_JSON='{}'
-          [ -f /tmp/mtk_staged_patches/meta.json ] && MTK_PATCH_META_JSON=$(jq -c '{branch_dir, applied_count: ((.applied // [])|length), skipped_count: ((.skipped // [])|length), rejected_count: (.rejected_count // 0)}' /tmp/mtk_staged_patches/meta.json)
+          [ -f /tmp/mtk_staged_patches/meta.json ] && MTK_PATCH_META_JSON=$(jq -c '{branch_dir, patch_mode: (.patch_mode // "core-gated"), core_gate_fallback: (.core_gate_fallback // false), circuit_breaker_triggered: (.circuit_breaker_triggered // false), applied_count: ((.applied // [])|length), skipped_count: ((.skipped // [])|length), rejected_count: (.rejected_count // 0)}' /tmp/mtk_staged_patches/meta.json)
           META_FILE="build-meta-${TS_SLUG}-${SOC_FAMILY}-${WIFI_TRACK}-${IMG_FMT}.json"
           jq -n \
             --arg ts "$TS_PAIR" --arg ts_slug "$TS_SLUG" --arg soc_family "$SOC_FAMILY" \
@@ -6653,6 +6800,24 @@ jobs:
                   "<!-- CHECK_STATUS_END -->",
               ]
 
+          mp_list = [m.get("mtk_patches") for m in metas if isinstance(m.get("mtk_patches"), dict) and m.get("mtk_patches")]
+          mp0 = mp_list[0] if mp_list else {}
+          mp_mode = mp0.get("patch_mode") or cfg.get("mtk_patch_mode", "core-gated")
+          mp_br = mp0.get("branch_dir") or "N/A"
+          mp_app = int(mp0.get("applied_count", 0))
+          mp_skp = int(mp0.get("skipped_count", 0))
+          mp_rej = int(mp0.get("rejected_count", 0))
+          if mp_mode == "off":
+              mtk_patch_overview_txt = "模式 `off`（纯净官方 OpenWrt 内核 · 兼容官方 kmods）"
+          elif any(x.get("circuit_breaker_triggered") for x in mp_list):
+              mtk_patch_overview_txt = f"模式 `{mp_mode}` · 触发编译期熔断已自动回退至纯净官方内核（分支目录 `{mp_br}` · 兼容官方 kmods）"
+          elif any(x.get("core_gate_fallback") for x in mp_list):
+              mtk_patch_overview_txt = f"模式 `{mp_mode}` · 核心系列漂移，核心门禁已回退至纯净官方内核（分支目录 `{mp_br}` · 兼容官方 kmods）"
+          elif mp_app == 0:
+              mtk_patch_overview_txt = f"模式 `{mp_mode}` · 分支目录 `{mp_br}` · 上游已合并或漂移，采用纯净官方内核（兼容官方 kmods）"
+          else:
+              mtk_patch_overview_txt = f"模式 `{mp_mode}` · 分支目录 `{mp_br}` · 干跑合入 `{mp_app}` · 跳过 `{mp_skp}` · 黑名单过滤 `{mp_rej}`"
+
           notes_parts = [
               f"## OpenWrt-CS {detected_ver} ({img_fmt_upper})", "",
               f"> 本版 OpenWrt MTK 增强/双模固件（模式：`{cfg.get('mtk_sdk_mode', 'mtk-feeds')}` · WED：`{cfg.get('mtk_enable_wed', 'auto')}`）于 **{cfg['build_start_time']}** 启动云端纯净构建（{rmeta['trigger_label']} · {rmeta['change_reason']}），同步上游分支（{branch_summary}，截至 **{commit_time}**）。映像封装：**{img_fmt_upper}**，{fmt_desc}。",
@@ -6661,7 +6826,7 @@ jobs:
               "", "### ⚙️ 系统概览与默认访问", "", "| 项目 | 规格与预设 |", "| :--- | :--- |",
               f"| **系统与分支** | `{default_branch}`（MTK 增强/双模 Wi-Fi 6 & Wi-Fi 7・简体中文） |",
               f"| **Linux 内核与分支** | `{kernel_summary}` · {branch_summary} |",
-              *([f"| **MTK 精选增强补丁** | 分支目录 `{next((m['mtk_patches'].get('branch_dir') or 'N/A' for m in metas if m.get('mtk_patches')), 'N/A')}` · 干跑合入 `{sum((m.get('mtk_patches') or {}).get('applied_count', 0) for m in metas)}` · 跳过 `{sum((m.get('mtk_patches') or {}).get('skipped_count', 0) for m in metas)}` · 黑名单过滤 `{sum((m.get('mtk_patches') or {}).get('rejected_count', 0) for m in metas)}` |"] if cfg.get("mtk_sdk_mode") == "mtk-feeds" else []),
+              *([f"| **MTK 精选增强补丁** | {mtk_patch_overview_txt} |"] if cfg.get("mtk_sdk_mode") == "mtk-feeds" else []),
               f"| **无线与加速预设** | {'APCLI + 802.11k/v/r/w' if cfg.get('force_wifi_roam_pmf', 'Y') == 'Y' else '上游默认'} · {accel_desc} |",
               f"| **固件格式与引导** | 原生 **`{img_fmt_upper}`** · {itb_bl_desc} |",
               f"| **默认 LAN 地址** | `http://{lan_ip}`（子网掩码 `255.255.255.0` · 主机名：`{hostname_val}`） |",
